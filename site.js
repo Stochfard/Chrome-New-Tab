@@ -3,8 +3,12 @@ const bgLayers = [
   document.querySelector('.bg-b')
 ];
 
-let activeBgIndex = 0;
-const bgObjectUrls = [null, null];
+const searchForm = document.getElementById('searchForm');
+const searchInput = document.getElementById('searchInput');
+const clockTime = document.getElementById('clockTime');
+const clockSeconds = document.getElementById('clockSeconds');
+const clockDate = document.getElementById('clockDate');
+const notesInput = document.getElementById('notesInput');
 
 const DB_NAME = 'newtab-bg-cache';
 const DB_VERSION = 1;
@@ -12,12 +16,11 @@ const STORE_NAME = 'images';
 
 const SLOT_CURRENT = 'current';
 const SLOT_NEXT = 'next';
+const NOTES_STORAGE_KEY = 'newtabNotes';
 
 const CONFIG = {
-  apiKey: 'W5uLhFWwczmIM8gNg5lNrrzWbPuClaxP',
-  queries: [
-    'girls'
-  ],
+  apiKey: '',
+  queries: ['girls'],
   categories: '010',
   purity: '110',
   sorting: 'random',
@@ -27,8 +30,27 @@ const CONFIG = {
   pageMax: 3
 };
 
-let currentObjectUrl = null;
+let activeBgIndex = 0;
+let bgObjectUrls = [null, null];
 let initPromise = null;
+let notesSaveTimer = null;
+
+const timeFormatter = new Intl.DateTimeFormat('ru-RU', {
+  hour: '2-digit',
+  minute: '2-digit'
+});
+
+const secondsFormatter = new Intl.DateTimeFormat('ru-RU', {
+  second: '2-digit'
+});
+
+const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long'
+});
+
+const dbPromise = openDb();
 
 function randomInt(min, max) {
   return Math.floor(Math.random() * (max - min + 1)) + min;
@@ -38,15 +60,27 @@ function pickRandom(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
+function normalizeQueries(queries) {
+  if (!Array.isArray(queries)) {
+    return [];
+  }
+
+  return queries
+    .map((query) => String(query).trim())
+    .filter(Boolean);
+}
+
 function buildWallhavenUrl() {
   const url = new URL('https://wallhaven.cc/api/v1/search');
+  const normalizedQueries = normalizeQueries(CONFIG.queries);
+  const selectedQuery = normalizedQueries.length ? pickRandom(normalizedQueries) : '';
 
   if (CONFIG.apiKey) {
     url.searchParams.set('apikey', CONFIG.apiKey);
   }
 
-  if (CONFIG.query) {
-    url.searchParams.set('q', CONFIG.query);
+  if (selectedQuery) {
+    url.searchParams.set('q', selectedQuery);
   }
 
   url.searchParams.set('categories', CONFIG.categories);
@@ -75,57 +109,86 @@ function openDb() {
   });
 }
 
-async function getRecord(slot) {
-  const db = await openDb();
+async function withStore(mode, executor) {
+  const db = await dbPromise;
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
+    const tx = db.transaction(STORE_NAME, mode);
     const store = tx.objectStore(STORE_NAME);
-    const request = store.get(slot);
 
-    request.onsuccess = () => resolve(request.result || null);
+    let result;
+
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+
+    Promise.resolve(executor(store))
+      .then((value) => {
+        result = value;
+      })
+      .catch((error) => {
+        tx.abort();
+        reject(error);
+      });
+  });
+}
+
+function requestToPromise(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
+  });
+}
+
+async function getRecord(slot) {
+  return await withStore('readonly', async (store) => {
+    const result = await requestToPromise(store.get(slot));
+    return result || null;
   });
 }
 
 async function putRecord(record) {
-  const db = await openDb();
-
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    const request = store.put(record);
-
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
+  await withStore('readwrite', async (store) => {
+    await requestToPromise(store.put(record));
   });
 }
 
 async function deleteRecord(slot) {
-  const db = await openDb();
-
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    const request = store.delete(slot);
-
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
+  await withStore('readwrite', async (store) => {
+    await requestToPromise(store.delete(slot));
   });
 }
 
-async function moveRecord(fromSlot, toSlot) {
-  const record = await getRecord(fromSlot);
-  if (!record) return null;
+async function promoteNextToCurrent() {
+  return await withStore('readwrite', async (store) => {
+    const nextRecord = await requestToPromise(store.get(SLOT_NEXT));
+    if (!nextRecord) {
+      return null;
+    }
 
-  await putRecord({
-    ...record,
-    slot: toSlot,
-    savedAt: Date.now()
+    const currentRecord = {
+      ...nextRecord,
+      slot: SLOT_CURRENT,
+      savedAt: Date.now()
+    };
+
+    await requestToPromise(store.put(currentRecord));
+    await requestToPromise(store.delete(SLOT_NEXT));
+
+    return currentRecord;
   });
+}
 
-  await deleteRecord(fromSlot);
-  return await getRecord(toSlot);
+function revokeBgObjectUrl(index) {
+  if (bgObjectUrls[index]) {
+    URL.revokeObjectURL(bgObjectUrls[index]);
+    bgObjectUrls[index] = null;
+  }
+}
+
+function revokeAllObjectUrls() {
+  revokeBgObjectUrl(0);
+  revokeBgObjectUrl(1);
 }
 
 function setBackgroundFromBlob(blob) {
@@ -137,14 +200,10 @@ function setBackgroundFromBlob(blob) {
   const nextLayer = bgLayers[nextIndex];
   const currentLayer = bgLayers[activeBgIndex];
 
-  if (bgObjectUrls[nextIndex]) {
-    URL.revokeObjectURL(bgObjectUrls[nextIndex]);
-    bgObjectUrls[nextIndex] = null;
-  }
+  revokeBgObjectUrl(nextIndex);
 
   const nextUrl = URL.createObjectURL(blob);
   bgObjectUrls[nextIndex] = nextUrl;
-
   nextLayer.style.backgroundImage = `url("${nextUrl}")`;
 
   requestAnimationFrame(() => {
@@ -162,7 +221,7 @@ async function fetchRandomWallpaperMeta() {
   }
 
   const payload = await response.json();
-  const items = payload?.data ?? [];
+  const items = Array.isArray(payload?.data) ? payload.data : [];
 
   if (!items.length) {
     throw new Error('Wallhaven не вернул картинки');
@@ -185,6 +244,11 @@ async function fetchImageBlob(imageUrl) {
 
   if (!response.ok) {
     throw new Error(`Image download HTTP ${response.status}`);
+  }
+
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.startsWith('image/')) {
+    throw new Error(`Ожидалось изображение, получен content-type: ${contentType || 'unknown'}`);
   }
 
   return await response.blob();
@@ -212,23 +276,17 @@ async function prepareNextBackground() {
 }
 
 async function ensureVisibleBackground() {
-  const nextRecord = await getRecord(SLOT_NEXT);
-  if (nextRecord?.blob) {
-    await deleteRecord(SLOT_CURRENT);
-    await moveRecord(SLOT_NEXT, SLOT_CURRENT);
-
-    const currentRecord = await getRecord(SLOT_CURRENT);
-    if (currentRecord?.blob) {
-      await showBackground(currentRecord.blob);
-      prepareNextBackground();
-      return;
-    }
+  const promotedRecord = await promoteNextToCurrent();
+  if (promotedRecord?.blob) {
+    await showBackground(promotedRecord.blob);
+    void prepareNextBackground();
+    return;
   }
 
   const currentRecord = await getRecord(SLOT_CURRENT);
   if (currentRecord?.blob) {
     await showBackground(currentRecord.blob);
-    prepareNextBackground();
+    void prepareNextBackground();
     return;
   }
 
@@ -237,67 +295,41 @@ async function ensureVisibleBackground() {
 
   await saveSlot(SLOT_CURRENT, blob, meta);
   await showBackground(blob);
-
-  prepareNextBackground();
+  void prepareNextBackground();
 }
-
-const searchForm = document.getElementById('searchForm');
-const searchInput = document.getElementById('searchInput');
-const clockTime = document.getElementById('clockTime');
-const clockSeconds = document.getElementById('clockSeconds');
-const clockDate = document.getElementById('clockDate');
-const notesInput = document.getElementById('notesInput');
 
 searchForm?.addEventListener('submit', (event) => {
   event.preventDefault();
 
-  const query = searchInput.value.trim();
+  const query = searchInput?.value.trim() || '';
   if (!query) {
     return;
   }
 
   const url = new URL('https://www.google.com/search');
   url.searchParams.set('q', query);
-
-  window.location.href = url.toString();
+  window.location.assign(url.toString());
 });
-
 
 function updateClock() {
   const now = new Date();
 
-  const timeText = now.toLocaleTimeString('ru-RU', {
-    hour: '2-digit',
-    minute: '2-digit'
-  });
-
-  const secondsText = now.toLocaleTimeString('ru-RU', {
-    second: '2-digit'
-  });
-
-  const dateText = now.toLocaleDateString('ru-RU', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long'
-  });
-
   if (clockTime) {
-    clockTime.textContent = timeText;
+    clockTime.textContent = timeFormatter.format(now);
   }
 
   if (clockSeconds) {
-    clockSeconds.textContent = secondsText;
+    clockSeconds.textContent = secondsFormatter.format(now);
   }
 
   if (clockDate) {
-    clockDate.textContent = dateText;
+    clockDate.textContent = dateFormatter.format(now);
   }
 }
 
 async function applyClockThemeFromBlob(blob) {
   try {
     const bitmap = await createImageBitmap(blob);
-
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
@@ -309,7 +341,6 @@ async function applyClockThemeFromBlob(blob) {
     const size = 64;
     canvas.width = size;
     canvas.height = size;
-
     ctx.drawImage(bitmap, 0, 0, size, size);
 
     if (typeof bitmap.close === 'function') {
@@ -317,37 +348,29 @@ async function applyClockThemeFromBlob(blob) {
     }
 
     const { data } = ctx.getImageData(0, 0, size, size);
-
     let luminanceSum = 0;
     let count = 0;
 
-    for (let y = 40; y < size; y++) {
-      for (let x = 40; x < size; x++) {
-        const i = (y * size + x) * 4;
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        const a = data[i + 3] / 255;
+    for (let y = 40; y < size; y += 1) {
+      for (let x = 40; x < size; x += 1) {
+        const index = (y * size + x) * 4;
+        const r = data[index];
+        const g = data[index + 1];
+        const b = data[index + 2];
+        const a = data[index + 3] / 255;
 
-        if (a === 0) continue;
+        if (a === 0) {
+          continue;
+        }
 
-        const luminance =
-          0.2126 * r +
-          0.7152 * g +
-          0.0722 * b;
-
+        const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         luminanceSum += luminance;
-        count++;
+        count += 1;
       }
     }
 
-    const avg = count ? luminanceSum / count : 0;
-
-    if (avg > 150) {
-      document.body.classList.add('clock-dark');
-    } else {
-      document.body.classList.remove('clock-dark');
-    }
+    const averageLuminance = count ? luminanceSum / count : 0;
+    document.body.classList.toggle('clock-dark', averageLuminance > 220);
   } catch (error) {
     console.error('Не удалось определить яркость фона:', error);
     document.body.classList.remove('clock-dark');
@@ -359,17 +382,74 @@ async function showBackground(blob) {
   await applyClockThemeFromBlob(blob);
 }
 
-updateClock();
-setInterval(updateClock, 1000);
+async function loadNotes() {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      const data = await chrome.storage.local.get(NOTES_STORAGE_KEY);
+      return typeof data?.[NOTES_STORAGE_KEY] === 'string' ? data[NOTES_STORAGE_KEY] : '';
+    }
+  } catch (error) {
+    console.error('Не удалось загрузить заметки из chrome.storage:', error);
+  }
+
+  try {
+    return localStorage.getItem(NOTES_STORAGE_KEY) || '';
+  } catch (error) {
+    console.error('Не удалось загрузить заметки из localStorage:', error);
+    return '';
+  }
+}
+
+async function saveNotes(value) {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set({ [NOTES_STORAGE_KEY]: value });
+      return;
+    }
+  } catch (error) {
+    console.error('Не удалось сохранить заметки в chrome.storage:', error);
+  }
+
+  try {
+    localStorage.setItem(NOTES_STORAGE_KEY, value);
+  } catch (error) {
+    console.error('Не удалось сохранить заметки в localStorage:', error);
+  }
+}
+
+function bindNotes() {
+  if (!notesInput) {
+    return;
+  }
+
+  void loadNotes().then((value) => {
+    notesInput.value = value;
+  });
+
+  notesInput.addEventListener('input', () => {
+    window.clearTimeout(notesSaveTimer);
+    notesSaveTimer = window.setTimeout(() => {
+      void saveNotes(notesInput.value);
+    }, 250);
+  });
+}
 
 async function init() {
   if (!initPromise) {
-    initPromise = ensureVisibleBackground().catch((error) => {
-      console.error('Ошибка инициализации фона:', error);
+    initPromise = (async () => {
+      updateClock();
+      bindNotes();
+      await ensureVisibleBackground();
+    })().catch((error) => {
+      console.error('Ошибка инициализации страницы:', error);
     });
   }
 
   await initPromise;
 }
 
-init();
+updateClock();
+setInterval(updateClock, 1000);
+window.addEventListener('beforeunload', revokeAllObjectUrls);
+
+void init();
