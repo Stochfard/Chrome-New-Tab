@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Новая вкладка</title>
+
+  <link rel="preconnect" href="https://wallhaven.cc">
+  <link rel="preconnect" href="https://w.wallhaven.cc">
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="bg bg-a is-visible"></div>
+  <div class="bg bg-b"></div>
+  <div class="overlay"></div>
+
+  <div class="top-search">
+    <form id="searchForm" class="search-form" autocomplete="off">
+      <input
+        id="searchInput"
+        class="search-input"
+        type="text"
+        placeholder="Поиск в Google"
+        spellcheck="false"
+      />
+    </form>
+  </div>
+
+  <div class="quick-links">
+    <a class="quick-link" href="https://www.youtube.com" title="YouTube" aria-label="YouTube">
+      <img src="icons/youtube.svg" alt="" />
+    </a>
+    <a class="quick-link" href="https://www.twitch.tv" title="Twitch" aria-label="Twitch">
+      <img src="icons/twitch.svg" alt="" />
+    </a>
+    <a class="quick-link" href="https://github.com" title="GitHub" aria-label="GitHub">
+      <img src="icons/github.svg" alt="" />
+    </a>
+    <a class="quick-link" href="https://endless-sea.youtrack.cloud" title="YouTrack" aria-label="YouTrack">
+      <img src="icons/youtrack.svg" alt="" />
+    </a>
+    <a class="quick-link" href="https://chatgpt.com" title="ChatGPT" aria-label="ChatGPT">
+      <img src="icons/chatgpt.svg" alt="" />
+    </a>
+  </div>
+
+  <div class="notes-widget">
+    <div class="notes-title">Заметки</div>
+    <textarea
+      id="notesInput"
+      class="notes-input"
+      placeholder="Запиши что важно..."
+      spellcheck="false"
+    ></textarea>
+  </div>
+
+  <div class="clock-widget">
+    <div class="clock-row">
+      <div id="clockTime" class="clock-time">00:00</div>
+      <div id="clockSeconds" class="clock-seconds">00</div>
+    </div>
+    <div class="clock-divider"></div>
+    <div id="clockDate" class="clock-date">четверг, 2 апреля</div>
+  </div>
+
+  <script src="site.js"></script>
+</body>
+</html>
